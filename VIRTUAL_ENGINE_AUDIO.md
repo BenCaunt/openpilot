@@ -17,12 +17,15 @@ It is a research prototype with no road or device validation.
   The stable schema supplies a pedal boolean, not pedal position; acceleration
   estimates load. The real EV drivetrain is unaffected.
 - Fourteen recorded GT3 RS exhaust loops on/off throttle at 2–8k RPM, blended
-  with phase-continuous flat-six synthesis for idle and gaps. The low-RPM
-  revision emphasizes speaker-friendly harmonics and filters high-frequency
-  hiss from the recorded loops. At 2,000 RPM coast, host PCM measurements
-  showed +9.4 dB total RMS, +12.1 dB in the 200–1,000 Hz band, and -26.6 dB
-  above 4 kHz, with the same peak gain ceiling. These are digital signal
-  measurements, not calibrated on-device loudness. See
+  with phase-continuous flat-six synthesis for idle and gaps. V3 voices the
+  harmonics and filters/level-matches the real loops for small speakers, with
+  a soft peak limiter at the original 0.075 full-scale cap. In host PCM tests,
+  the stock engage chime concentrated about 90% of its energy in 500–4,000 Hz.
+  At constant load, the V2 engine's energy in that band fell about 10.6 dB
+  from 2,000 to 4,500 RPM; V3 changes it by only -0.4 dB (load 0.70). Across
+  1,100–8,600 RPM, V3 varies by 3.3–3.5 dB across sampled RPM holds at two
+  fixed loads, versus 10.9–11.4 dB in V2. These are band-limited digital
+  metrics, not a calibrated 3X frequency response or an SPL guarantee. See
   [recording attribution](openpilot/selfdrive/ui/virtual_engine_samples/CREDITS.md).
   Uses the existing 48 kHz mono output, not the car's stereo.
 - Low PCM gain, hard mute outside manual Drive, above 70 mph, on
@@ -70,10 +73,10 @@ Turn the switch on to opt in. It takes effect when soundd next starts (normally
 on the next ignition cycle; if soundd is already running in driver-view mode,
 restart it through a normal parked reboot). No SSH needed.
 
-The switch is off by default in this revision. The old SSH flag
-`/data/virtual_engine_audio_enabled` is intentionally ignored; upgrading users
-must opt in again. The new setting uses its own local flag
-`/data/virtual_engine_audio_v2_enabled`, with no change to the prebuilt Params
+The switch is off by default in this revision. The V1 SSH flag and V2 flag
+`/data/virtual_engine_audio_v2_enabled` are intentionally ignored; upgrading users
+must opt in again. The current setting uses its own local flag
+`/data/virtual_engine_audio_v3_enabled`, with no change to the prebuilt Params
 registry or manager lifecycle.
 
 To turn it off, use the same switch in the stock Settings screen. OFF is
@@ -99,6 +102,13 @@ stock alert data. These are host tests, not capnp integration or device tests.
 The callback is still in the same process that plays safety warnings. Even
 though it leaves stock alert arbitration and samples intact, a crash, scheduling
 latency, or acoustic masking is possible and cannot be ruled out by mocks.
+The stock microphone-derived alert gain may also pick up engine playback
+before an alert; unchanged alert samples do not establish identical acoustic
+warning levels. No amplifier registers or upstream gain behavior are changed.
+Validate with the device isolated from driving: compare stock, fork-off, and
+fork-on warning onset and level at the same external ambient sound, after
+silence versus sustained demonstration audio; verify underruns and actual
+toggle-off latency.
 Do not consider this build road-validated. On-device warning playback,
 resource load, actual speaker loudness and vehicle input availability must be
 validated independently before considering any on-road use. Leave the feature

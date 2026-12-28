@@ -10,14 +10,16 @@ def test_flag_default_off_and_reversible():
   with TemporaryDirectory() as tmpdir:
     old = Path(tmpdir) / "virtual_engine_audio_enabled"
     old.touch()
-    flag = Path(tmpdir) / "virtual_engine_audio_v2_enabled"
+    v2 = Path(tmpdir) / "virtual_engine_audio_v2_enabled"
+    v2.touch()
+    flag = Path(tmpdir) / "virtual_engine_audio_v3_enabled"
     assert not engine_audio_enabled(flag)
     set_engine_audio_enabled(True, flag)
     assert engine_audio_enabled(flag)
     set_engine_audio_enabled(False, flag)
     assert not engine_audio_enabled(flag)
     set_engine_audio_enabled(False, flag)
-    assert old.is_file()
+    assert old.is_file() and v2.is_file()
 
 
 def methods_from_settings(ui_state, flag):

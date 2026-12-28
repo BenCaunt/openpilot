@@ -1,11 +1,11 @@
 """Separate local setting for the optional GT3 audio feature.
 
 No changes to the compiled Params key registry or manager behavior.
-The v1 SSH flag is intentionally not read: updates require explicit fresh opt-in.
+The v1 and v2 flags are intentionally not read: V3 requires fresh opt-in.
 """
 from pathlib import Path
 
-ENGINE_AUDIO_FLAG = Path("/data/virtual_engine_audio_v2_enabled")
+ENGINE_AUDIO_FLAG = Path("/data/virtual_engine_audio_v3_enabled")
 
 
 def engine_audio_enabled(flag: Path = ENGINE_AUDIO_FLAG) -> bool:

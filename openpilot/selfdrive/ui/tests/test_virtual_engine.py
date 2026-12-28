@@ -91,3 +91,35 @@ def test_low_rpm_speaker_band_and_hiss():
     assert speaker >= .50 * energy.sum()
     assert hiss <= .015 * energy.sum()
     assert np.max(np.abs(audio)) <= MAX_GAIN + 1e-6
+
+
+def test_normalized_speaker_band_across_rev_range():
+  # Same RPM hold, same load, same gain ceiling, in both the real-loop and
+  # fallback synthesizers. This is a PCM band-power proxy, not measured SPL.
+  for recordings in (True, False):
+    for load in (.16, .70):
+      levels = []
+      for rpm in (1100, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 6000, 7000, 8000, 8600):
+        synth = EngineSynth(use_recordings=recordings)
+        state = EngineFrame(rpm, load, 1, 0)
+        audio = np.concatenate([synth.render(4096, state) for _ in range(26)])[48000:]
+        f = np.fft.rfftfreq(len(audio), 1.0 / synth.sample_rate)
+        energy = np.abs(np.fft.rfft(audio * np.hanning(len(audio)))) ** 2
+        mid = energy[(f >= 500) & (f < 4000)].sum() / energy.sum()
+        level = 20 * np.log10(np.sqrt(np.mean(audio ** 2) * mid))
+        levels.append(level)
+        assert mid >= .50
+        assert np.max(np.abs(audio)) <= MAX_GAIN + 1e-6
+      assert max(levels) - min(levels) <= 5.0, (recordings, load, levels)
+
+
+def test_virtual_shift_cut_and_recovery():
+  synth = EngineSynth()
+  def steady(cut):
+    x = np.concatenate([synth.render(4096, EngineFrame(4500, .7, cut, 0)) for _ in range(12)])
+    return np.sqrt(np.mean(x[24000:] ** 2))
+  before = steady(1.)
+  during = steady(.32)
+  after = steady(1.)
+  assert during < .60 * before
+  assert .80 * before < after < 1.20 * before

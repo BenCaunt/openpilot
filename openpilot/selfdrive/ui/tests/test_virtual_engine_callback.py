@@ -60,3 +60,23 @@ def test_valid_manual_state_has_nonzero_sound():
   output = np.zeros((4096, 1), dtype=np.float32)
   cb(obj, output, 4096, None, None)
   assert np.any(output != 0)
+
+
+def test_alert_arriving_during_render_discards_engine_block():
+  cb = callback_from_source()
+  obj = mock_soundd(state=EngineFrame(4500, .7, 1, time.monotonic()))
+  before = obj.virtual_engine.render
+  def alert_during_render(*args):
+    rendered = before(*args)
+    obj.current_alert = 1
+    return rendered
+  obj.virtual_engine.render = alert_during_render
+  output = np.ones((4096, 1), dtype=np.float32)
+  cb(obj, output, 4096, None, None)
+  assert np.all(output == 0)
+  # The next callback renders the stock alert buffer identically. This is
+  # a host test, not a measurement of the device's queued output latency.
+  stock = np.linspace(-.5, .5, 4096, dtype=np.float32)
+  obj.get_sound_data = lambda n: stock.copy()
+  cb(obj, output, 4096, None, None)
+  np.testing.assert_array_equal(output[:, 0], stock)
