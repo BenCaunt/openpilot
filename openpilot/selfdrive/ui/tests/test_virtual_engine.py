@@ -1,0 +1,72 @@
+from types import SimpleNamespace
+import math
+import time
+import numpy as np
+from openpilot.selfdrive.ui.virtual_engine import (
+  VirtualGearbox, EngineSynth, EngineFrame, eligible, IDLE, REDLINE, MAX_GAIN,
+)
+
+
+def mps(mph):
+  return mph / 2.236936
+
+
+def test_gearbox_upshift_lift_downshift_and_bounds():
+  g = VirtualGearbox()
+  assert g.step(0, False, 0, 0).rpm == IDLE
+  before = g.step(mps(16), True, 1, 1)
+  after = g.step(mps(18), True, 1, 2)
+  assert after.rpm < before.rpm and after.cut < 1
+  # 18 mph is inside a safe virtual 1st-gear rev-match envelope.
+  lift = g.step(mps(18), False, -.4, 3)
+  assert lift.rpm > after.rpm
+  for i in range(100):
+    state = g.step(mps(i), True, 2, i + 4)
+    assert IDLE <= state.rpm <= REDLINE
+  assert g.gear == 4
+
+
+def test_render_float32_bounded_phase_continuity():
+  e = EngineSynth()
+  a = e.render(4096, EngineFrame(6200, .9, 1, 1))
+  b = e.render(4096, EngineFrame(6200, .9, 1, 2))
+  assert a.dtype == np.float32 and b.dtype == np.float32
+  assert len(a) == len(b) == 4096
+  assert np.isfinite(a).all() and np.isfinite(b).all()
+  assert np.max(np.abs(np.r_[a, b])) <= MAX_GAIN + 1e-6
+  assert abs(float(a[-1] - b[0])) < .035
+  assert np.any(b != 0)
+  assert np.all(e.render(4096, EngineFrame(float('nan'), .5, 1, 2)) == 0)
+  e.mute()
+  assert e.gain == 0
+
+
+def test_eligible_fails_closed():
+  car = SimpleNamespace(canValid=True, canTimeout=False, gearShifter="drive",
+                        vEgo=mps(20), aEgo=.5, doorOpen=False, seatbeltUnlatched=False,
+                        parkingBrake=False, stockAeb=False, stockFcw=False,
+                        vehicleSensorsInvalid=False, carNotReady=False)
+  ss = SimpleNamespace(enabled=False, active=False, alertStatus="normal", alertSound="none")
+  assert eligible(car, ss, True, True, 1, .95, .95)
+  assert not eligible(car, ss, False, True, 1, .95, .95)
+  assert not eligible(car, ss, True, True, 1, .7, .95)
+  assert not eligible(car, ss, True, True, 1, .95, .7)
+  for attr, bad in (("canValid", False), ("canTimeout", True), ("stockAeb", True),
+                    ("stockFcw", True), ("gearShifter", "reverse"), ("vEgo", mps(71)),
+                    ("vEgo", float("nan")), ("doorOpen", True), ("parkingBrake", True)):
+    assert not eligible(SimpleNamespace(**(vars(car) | {attr: bad})), ss, True, True, 1, .95, .95)
+  for attr, bad in (("enabled", True), ("active", True), ("alertStatus", "critical"), ("alertSound", "engage")):
+    assert not eligible(car, SimpleNamespace(**(vars(ss) | {attr: bad})), True, True, 1, .95, .95)
+
+
+def test_recordings_present_and_synth_only_fallback():
+  actual = EngineSynth()
+  synthetic = EngineSynth(use_recordings=False)
+  assert actual.recordings is not None and synthetic.recordings is None
+  for rpm in (1100, 2000, 3100, 4500, 8000, 8600):
+    state = EngineFrame(rpm, .7, 1, 1)
+    a = actual.render(4096, state)
+    b = synthetic.render(4096, state)
+    assert np.isfinite(a).all() and np.isfinite(b).all()
+    if rpm > 2000:
+      assert not np.allclose(a, b)

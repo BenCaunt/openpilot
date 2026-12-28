@@ -1,4 +1,5 @@
 import math
+import os
 import numpy as np
 import time
 import wave
@@ -76,6 +77,18 @@ def check_selfdrive_timeout_alert(sm):
 class Soundd:
   def __init__(self):
     self.load_sounds()
+    # Prototype off by default. Never change any of the upstream alert state.
+    self.virtual_engine = None
+    self.virtual_gearbox = None
+    self.engine_frame = None
+    self.engine_holdoff = 0.0
+    if os.path.isfile("/data/virtual_engine_audio_enabled"):
+      try:
+        from openpilot.selfdrive.ui.virtual_engine import EngineSynth, VirtualGearbox
+        self.virtual_engine = EngineSynth(SAMPLE_RATE)
+        self.virtual_gearbox = VirtualGearbox()
+      except Exception:
+        cloudlog.exception("Virtual engine disabled at startup")
 
     self.current_alert = AudibleAlert.none
     self.current_sound = AudibleAlert.none
@@ -132,10 +145,33 @@ class Soundd:
 
     return ret * self.current_volume
 
-  def callback(self, data_out: np.ndarray, frames: int, time, status) -> None:
+  def callback(self, data_out: np.ndarray, frames: int, time_info, status) -> None:
     if status:
       cloudlog.warning(f"soundd stream over/underflow: {status}")
+    # Produce the upstream alert first. Never mix an engine into an alert block.
+    alert_before = self.current_alert
     data_out[:frames, 0] = self.get_sound_data(frames)
+    engine = self.virtual_engine
+    state = self.engine_frame
+    if engine is None:
+      return
+    try:
+      if (alert_before != AudibleAlert.none or self.current_alert != AudibleAlert.none
+          or self.pending_stop or self.selfdrive_timeout_alert or state is None
+          or time.monotonic() - state.timestamp > 0.20 or np.any(data_out[:frames, 0])):
+        engine.mute()
+        return
+      audio = engine.render(frames, state)
+      # Recheck after render; if an alert arrived, leave the stock buffer unchanged.
+      if (self.current_alert == AudibleAlert.none and not self.pending_stop
+          and not self.selfdrive_timeout_alert and self.engine_frame is state
+          and 0 <= time.monotonic() - state.timestamp <= 0.20):
+        data_out[:frames, 0] = audio
+      else:
+        engine.mute()
+    except Exception:
+      self.virtual_engine = None  # leave original alert block untouched
+      self.engine_frame = None
 
   def update_alert(self, new_alert):
     current_alert_played_once = self.current_alert == AudibleAlert.none or self.current_sound_frame >= len(self.loaded_sounds[self.current_sound])
@@ -185,6 +221,14 @@ class Soundd:
 
     sm = messaging.SubMaster(['selfdriveState', 'soundPressure'])
 
+    engine_sm = None
+    if self.virtual_engine is not None:
+      try:
+        engine_sm = messaging.SubMaster(['carState'])
+      except Exception:
+        self.virtual_engine = None
+        cloudlog.exception("Virtual engine carState subscription failed")
+
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)
 
@@ -209,6 +253,28 @@ class Soundd:
             self.current_sound = max_sound
             self.current_sound_frame = 0
 
+        # Optional, read-only input. No change to manager, CAN, controls or alert arbitration.
+        if engine_sm is not None and self.virtual_engine is not None:
+          try:
+            from openpilot.selfdrive.ui.virtual_engine import eligible
+            engine_sm.update(0)
+            now = time.monotonic()
+            cs, ss = engine_sm['carState'], sm['selfdriveState']
+            allowed = (self.current_alert == AudibleAlert.none
+                       and not self.selfdrive_timeout_alert
+                       and eligible(cs, ss, engine_sm.valid['carState'], sm.valid['selfdriveState'],
+                                    now, engine_sm.recv_time['carState'], sm.recv_time['selfdriveState']))
+            if not allowed or not os.path.isfile("/data/virtual_engine_audio_enabled"):
+              self.engine_frame = None
+              self.virtual_gearbox.reset()
+              self.engine_holdoff = now + 0.5
+            elif now >= self.engine_holdoff:
+              self.engine_frame = self.virtual_gearbox.step(float(cs.vEgo), bool(cs.gasPressed), float(cs.aEgo), now)
+          except Exception:
+            self.engine_frame = None
+            self.virtual_engine = None
+            cloudlog.exception("Virtual engine disabled after input error")
+
         rk.keep_time()
 
         assert stream.active
@@ -221,3 +287,4 @@ def main():
 
 if __name__ == "__main__":
   main()
+
