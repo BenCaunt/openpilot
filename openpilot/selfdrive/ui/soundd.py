@@ -1,5 +1,4 @@
 import math
-import os
 import numpy as np
 import time
 import wave
@@ -11,6 +10,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.utils import retry
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.ui.engine_audio_setting import engine_audio_enabled
 
 from openpilot.system import micd
 from openpilot.common.hardware import HARDWARE
@@ -82,7 +82,7 @@ class Soundd:
     self.virtual_gearbox = None
     self.engine_frame = None
     self.engine_holdoff = 0.0
-    if os.path.isfile("/data/virtual_engine_audio_enabled"):
+    if engine_audio_enabled():
       try:
         from openpilot.selfdrive.ui.virtual_engine import EngineSynth, VirtualGearbox
         self.virtual_engine = EngineSynth(SAMPLE_RATE)
@@ -264,7 +264,7 @@ class Soundd:
                        and not self.selfdrive_timeout_alert
                        and eligible(cs, ss, engine_sm.valid['carState'], sm.valid['selfdriveState'],
                                     now, engine_sm.recv_time['carState'], sm.recv_time['selfdriveState']))
-            if not allowed or not os.path.isfile("/data/virtual_engine_audio_enabled"):
+            if not allowed or not engine_audio_enabled():
               self.engine_frame = None
               self.virtual_gearbox.reset()
               self.engine_holdoff = now + 0.5

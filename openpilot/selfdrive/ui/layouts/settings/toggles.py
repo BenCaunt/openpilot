@@ -1,10 +1,12 @@
 from openpilot.cereal import log
 from openpilot.common.params import Params, UnknownKeyName
+from openpilot.common.swaglog import cloudlog
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.list_view import ListItem, multiple_button_item, toggle_item
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.engine_audio_setting import engine_audio_enabled, set_engine_audio_enabled
 from openpilot.selfdrive.ui.layouts.settings.initial_cruise_speed import InitialCruiseSpeedControl
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
@@ -135,7 +137,17 @@ class TogglesLayout(Widget):
         self._toggles["LongitudinalPersonality"] = self._long_personality_setting
         self._toggles["InitialCruiseSpeedKph"] = self._initial_cruise_speed
 
-    self._scroller = Scroller(list(self._toggles.values()), line_separator=True, spacing=0)
+    # This custom flag avoids changes to the prebuilt Params key registry.
+    # OFF is always available; ON requires the vehicle to be powered off.
+    self._engine_audio_toggle = toggle_item(
+      lambda: tr("Virtual GT3 Engine Sound"),
+      lambda: tr("Audio only. Enable with the car powered off for a controlled bench test. "
+                 "Disable at any time the settings are available. No SSH or reboot required in normal use. "
+                 "Engine audio is muted for warnings. Experimental, not road-validated."),
+      engine_audio_enabled(), callback=self._set_engine_audio,
+      enabled=self._engine_audio_toggle_allowed,
+    )
+    self._scroller = Scroller([self._engine_audio_toggle, *self._toggles.values()], line_separator=True, spacing=0)
 
     ui_state.add_engaged_transition_callback(self._update_toggles)
 
@@ -154,6 +166,7 @@ class TogglesLayout(Widget):
   def _update_toggles(self):
     ui_state.update_params()
     self._initial_cruise_speed.action_item.refresh()
+    self._engine_audio_toggle.action_item.set_state(engine_audio_enabled())
 
     if ui_state.CP is not None:
       self._long_personality_setting.action_item.set_enabled(ui_state.has_longitudinal_control)
@@ -170,6 +183,26 @@ class TogglesLayout(Widget):
 
   def _render(self, rect):
     self._scroller.render(rect)
+
+  @staticmethod
+  def _can_enable_engine_audio() -> bool:
+    return (ui_state.is_offroad() and not ui_state.ignition
+            and ui_state.panda_type != log.PandaState.PandaType.unknown
+            and all(ui_state.sm.alive[s] and ui_state.sm.valid[s] for s in ("deviceState", "pandaStates")))
+
+  def _engine_audio_toggle_allowed(self) -> bool:
+    return self._engine_audio_toggle.action_item.get_state() or self._can_enable_engine_audio()
+
+  def _set_engine_audio(self, state: bool):
+    # Repeat the guard at click time in case ignition changed while the screen was open.
+    if state and not self._can_enable_engine_audio():
+      self._engine_audio_toggle.action_item.set_state(engine_audio_enabled())
+      return
+    try:
+      set_engine_audio_enabled(state)
+    except OSError:
+      cloudlog.exception("Could not change virtual engine audio setting")
+    self._engine_audio_toggle.action_item.set_state(engine_audio_enabled())
 
   def _toggle_callback(self, state: bool, param: str):
     self._params.put_bool(param, state, block=True)

@@ -80,7 +80,7 @@ class VirtualGearbox:
     return EngineFrame(rpm, load, cut, now)
 
 
-def _make_table(loaded):
+def _make_table(loaded, speaker=False):
   # One four-stroke cycle = two crank revolutions. Six evenly spaced firings.
   # Non-harmonic-in-firing-rate orders model bank imbalance and mechanical texture.
   x = 2.0 * np.pi * np.arange(TABLE_SIZE, dtype=np.float64) / TABLE_SIZE
@@ -91,6 +91,10 @@ def _make_table(loaded):
   for order, amplitude in orders:
     if order >= 12:
       amplitude *= (1.0 if loaded else 0.43) * (1.0 + 0.4 * math.exp(-((order - 24) / 12) ** 2))
+    # Low-RPM firing fundamentals can fall below the little speaker's useful range.
+    # Emphasize audible exhaust orders, not noise, for a recognizable flat-six tone.
+    if speaker:
+      amplitude *= 0.28 if order < 12 else (2.5 if order <= 36 else 0.9)
     # Exhaust pulse ringing, soft saturation, and asymmetric pulse shape.
     out += amplitude * np.sin(order * x + .28 * math.sqrt(order))
   out = np.tanh(out * (1.25 if loaded else 0.9))
@@ -117,6 +121,13 @@ class RecordedLoops:
           raise ValueError("empty engine sample")
         # Normalize RMS gently, preserving the captured dynamics.
         data = np.tanh(data * min(8.0, .32 / rms)).astype(np.float32)
+        # The lowest recorded loops carry camera/road hiss. Smoothly low-pass
+        # the periodic sample at load time (no processing in the audio callback).
+        if rpm <= 3000:
+          spectrum = np.fft.rfft(data)
+          hz = np.fft.rfftfreq(len(data), 1.0 / sample_rate)
+          cutoff = 1600.0 + (rpm - 2000) * 0.6
+          data = np.fft.irfft(spectrum / np.sqrt(1.0 + (hz / cutoff) ** 8), n=len(data)).astype(np.float32)
         self.samples[layer, rpm] = data
         self.positions[layer, rpm] = 0.0
 
@@ -149,6 +160,8 @@ class EngineSynth:
     self.sample_rate = sample_rate
     self.coast = _make_table(False)
     self.power = _make_table(True)
+    self.speaker_coast = _make_table(False, speaker=True)
+    self.speaker_power = _make_table(True, speaker=True)
     self.phase = 0.0
     self.rpm = IDLE
     self.load = 0.0
@@ -189,13 +202,24 @@ class EngineSynth:
     loads = np.linspace(self.load, next_load, frames)
     self.load = next_load
     tone = coast + (power - coast) * loads
+    # Blend in speaker-voiced harmonics at low engine speeds, where the
+    # fundamental is inaudible. Fade rather than switching at an RPM threshold.
+    low = np.clip((4500.0 - rpms) / 2000.0, 0.0, 1.0)
+    speaker_coast = self.speaker_coast[base] + (self.speaker_coast[nxt] - self.speaker_coast[base]) * frac
+    speaker_power = self.speaker_power[base] + (self.speaker_power[nxt] - self.speaker_power[base]) * frac
+    speaker_tone = speaker_coast + (speaker_power - speaker_coast) * loads
+    tone = tone * (1.0 - 0.85 * low) + speaker_tone * (0.85 * low)
     if self.recordings is not None:
       recorded = self.recordings.render(rpms, loads)
-      # Synthesis fills idle, recordings dominate the meat of the rev range.
-      blend = .76 * np.clip((rpms - 1500) / 500.0, 0., 1.)
+      # Keep authentic exhaust loops audible, but retain the stable tone
+      # when noisy low-speed recordings would otherwise dominate.
+      blend = (.76 - .40 * low) * np.clip((rpms - 1500) / 500.0, 0., 1.)
       tone = tone * (1.0 - blend) + recorded * blend
+    # Increase average level without increasing the safety-critical peak cap.
+    tone = tone * (1.0 - low) + np.tanh(2.0 * tone) * low
     # Speed-dependent breath & amplitude, limited for the little device speaker.
-    target_gain = MAX_GAIN * (0.22 + 0.78 * target_load) * min(1.0, max(0.0, state.cut))
+    floor = .22 + .27 * float(np.clip((4500.0 - target_rpm) / 2000.0, 0.0, 1.0))
+    target_gain = MAX_GAIN * (floor + (1.0 - floor) * target_load) * min(1.0, max(0.0, state.cut))
     next_gain = self.gain + (target_gain - self.gain) * (1.0 - math.exp(-dt / .045))
     gains = np.linspace(self.gain, next_gain, frames)
     self.gain = next_gain

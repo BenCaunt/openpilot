@@ -70,3 +70,24 @@ def test_recordings_present_and_synth_only_fallback():
     assert np.isfinite(a).all() and np.isfinite(b).all()
     if rpm > 2000:
       assert not np.allclose(a, b)
+
+
+def test_low_rpm_speaker_band_and_hiss():
+  # Hold representative idle/coast and light-throttle states long enough to
+  # measure the steady PCM. No car data or audio output device is needed.
+  for rpm in (1100, 1800, 2000, 2500, 3000):
+    synth = EngineSynth()
+    state = EngineFrame(rpm, .16, 1, 0)
+    audio = np.concatenate([synth.render(4096, state) for _ in range(18)])[48000:]
+    f = np.fft.rfftfreq(len(audio), 1.0 / synth.sample_rate)
+    spectrum = np.fft.rfft(audio * np.hanning(len(audio)))
+    energy = np.abs(spectrum) ** 2
+    # This is a digital signal proxy for clarity on the small speaker, not
+    # a claim about actual device SPL or the cabin masking of warning audio.
+    rms = float(np.sqrt(np.mean(audio ** 2)))
+    speaker = energy[(f >= 100) & (f < 1000)].sum()
+    hiss = energy[f >= 4000].sum()
+    assert rms >= .013
+    assert speaker >= .50 * energy.sum()
+    assert hiss <= .015 * energy.sum()
+    assert np.max(np.abs(audio)) <= MAX_GAIN + 1e-6
